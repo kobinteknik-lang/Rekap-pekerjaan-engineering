@@ -1175,6 +1175,16 @@ function normalizeId(id) {
   return String(id ?? "").trim();
 }
 
+function normalizeType(typeVal) {
+  return String(typeVal ?? "").trim().toLowerCase() === "unplanned" ? "unplanned" : "planned";
+}
+
+function hasValidImage(val) {
+  if (!val) return false;
+  const s = String(val).trim();
+  return s !== "" && s !== "-" && s !== PLACEHOLDER_SVG && !s.startsWith("[Error");
+}
+
 function escapeAttr(str) {
   if (!str) return "";
   return String(str)
@@ -1501,7 +1511,7 @@ function syncIndexedDB(records) {
     store.clear();
     records.forEach(item => {
       if (item && item.id !== undefined && item.id !== null) {
-        store.put({ ...item, id: normalizeId(item.id) });
+        store.put({ ...item, id: normalizeId(item.id), type: normalizeType(item.type) });
       }
     });
   } catch (err) {
@@ -1517,10 +1527,15 @@ async function fetchFromGoogleSheets() {
 
   try {
     const res = await fetch(GOOGLE_WEB_APP_URL + "?t=" + Date.now());
+    if (!res.ok) throw new Error("HTTP status " + res.status);
     const result = await res.json();
 
     if (result && Array.isArray(result.data)) {
-      const remoteData = result.data.map(item => ({ ...item, id: normalizeId(item.id) }));
+      const remoteData = result.data.map(item => ({
+        ...item,
+        id: normalizeId(item.id),
+        type: normalizeType(item.type)
+      }));
       syncIndexedDB(remoteData);
 
       masterCache = sortRecordsDesc(remoteData);
@@ -1575,8 +1590,8 @@ async function saveData() {
     if (activeEditId) {
       const existingData = masterCache.find(x => normalizeId(x.id) === activeEditId);
       if (existingData) {
-        if (!rawBefore && !beforeRemoved) rawBefore = existingData.before;
-        if (!rawAfter && !afterRemoved) rawAfter = existingData.after;
+        if (!rawBefore && !beforeRemoved && hasValidImage(existingData.before)) rawBefore = existingData.before;
+        if (!rawAfter && !afterRemoved && hasValidImage(existingData.after)) rawAfter = existingData.after;
       }
     }
 
@@ -1586,6 +1601,7 @@ async function saveData() {
     const recId = activeEditId || String(Date.now());
     const rec = {
       id: recId,
+      action: activeEditId ? "update" : "create",
       woNo: el("woNo").value,
       woDate: el("woDate").value,
       machine: machineVal || "-",
@@ -1593,7 +1609,7 @@ async function saveData() {
       part: el("part").value,
       pic: picVal,
       spv: el("spv").value,
-      type: el("type").value,
+      type: normalizeType(el("type").value),
       start: el("startHour").value + ":" + el("startMinute").value,
       end: el("endHour").value + ":" + el("endMinute").value,
       durasi: el("durasi").value,
@@ -1708,7 +1724,7 @@ function resetHistoryFilters() {
 function updateStats(data) {
   let plannedCount = 0, unplannedCount = 0, totalDowntime = 0;
   data.forEach(item => {
-    if (item.type === "planned") plannedCount++;
+    if (normalizeType(item.type) === "planned") plannedCount++;
     else unplannedCount++;
     totalDowntime += (+item.durasi || 0);
   });
@@ -1732,7 +1748,7 @@ function changePageSize(val) {
 
 function applyFiltersAndRender(resetPage = true) {
   const q = (el("search")?.value || "").toLowerCase().trim();
-  const typeFilter = el("filterType")?.value || "";
+  const typeFilter = (el("filterType")?.value || "").toLowerCase();
   const d = el("searchDate")?.value || "";
 
   let data = sortRecordsDesc(masterCache);
@@ -1748,7 +1764,7 @@ function applyFiltersAndRender(resetPage = true) {
   }
 
   if (typeFilter) {
-    data = data.filter(x => String(x.type || "").toLowerCase() === typeFilter);
+    data = data.filter(x => normalizeType(x.type) === typeFilter);
   }
 
   if (d) {
@@ -1775,7 +1791,11 @@ function loadDataLocal() {
   const req = tx.objectStore("wo").getAll();
 
   req.onsuccess = () => {
-    masterCache = sortRecordsDesc(req.result.map(item => ({ ...item, id: normalizeId(item.id) })));
+    masterCache = sortRecordsDesc(req.result.map(item => ({
+      ...item,
+      id: normalizeId(item.id),
+      type: normalizeType(item.type)
+    })));
     applyFiltersAndRender(false);
   };
 }
@@ -1793,10 +1813,13 @@ function renderTable(data) {
   pageItems.forEach((x, i) => {
     const rowNumber = startIdx + i + 1;
     const safeId = escapeAttr(normalizeId(x.id));
-    const beforeUrl = formatImgUrl(x.before);
-    const afterUrl = formatImgUrl(x.after);
+    const hasBefore = hasValidImage(x.before);
+    const hasAfter = hasValidImage(x.after);
+    const beforeUrl = hasBefore ? formatImgUrl(x.before) : PLACEHOLDER_SVG;
+    const afterUrl = hasAfter ? formatImgUrl(x.after) : PLACEHOLDER_SVG;
     const cleanStart = cleanTimeString(x.start);
     const cleanEnd = cleanTimeString(x.end);
+    const isPlanned = normalizeType(x.type) === "planned";
 
     html += `
 <tr onclick="openDetailModal('${safeId}')">
@@ -1808,7 +1831,7 @@ function renderTable(data) {
   <td class="col-part">${escapeHtml(x.part)}</td>
   <td class="col-pic">${escapeHtml(x.pic)}</td>
   <td class="col-spv">${escapeHtml(x.spv)}</td>
-  <td class="col-type">${x.type === "planned" ? `<span class="badge">Planned</span>` : `<span class="badge red">Unplanned</span>`}</td>
+  <td class="col-type">${isPlanned ? `<span class="badge">Planned</span>` : `<span class="badge red">Unplanned</span>`}</td>
   <td class="col-time">${escapeHtml(cleanStart)}</td>
   <td class="col-time">${escapeHtml(cleanEnd)}</td>
   <td class="col-dur">${escapeHtml(x.durasi)} m</td>
@@ -1817,12 +1840,12 @@ function renderTable(data) {
   <td class="col-desc">${escapeHtml(x.benefit)}</td>
   <td class="col-desc">${escapeHtml(x.preventive)}</td>
   <td class="col-img" onclick="event.stopPropagation()">
-    ${x.before && x.before !== "-"
+    ${hasBefore
       ? `<img src="${escapeAttr(beforeUrl)}" class="thumb" onclick="zoomImg(this.src)" onerror="this.onerror=null;this.src='${PLACEHOLDER_SVG}';" alt="Before">`
       : "-"}
   </td>
   <td class="col-img" onclick="event.stopPropagation()">
-    ${x.after && x.after !== "-"
+    ${hasAfter
       ? `<img src="${escapeAttr(afterUrl)}" class="thumb" onclick="zoomImg(this.src)" onerror="this.onerror=null;this.src='${PLACEHOLDER_SVG}';" alt="After">`
       : "-"}
   </td>
@@ -1884,8 +1907,9 @@ function openDetailModal(id) {
   const d = masterCache.find(x => normalizeId(x.id) === targetId);
   if (!d) return;
 
-  const beforeUrl = d.before && d.before !== "-" ? formatImgUrl(d.before) : "";
-  const afterUrl = d.after && d.after !== "-" ? formatImgUrl(d.after) : "";
+  const beforeUrl = hasValidImage(d.before) ? formatImgUrl(d.before) : "";
+  const afterUrl = hasValidImage(d.after) ? formatImgUrl(d.after) : "";
+  const isPlanned = normalizeType(d.type) === "planned";
 
   el("detailModalTitle").textContent = `Detail Laporan — ${d.woNo || "-"}`;
   el("detailModalBody").innerHTML = `
@@ -1903,7 +1927,7 @@ function openDetailModal(id) {
     </div>
     <div class="detail-box">
       <div class="detail-lbl">Tipe Order</div>
-      <div class="detail-val">${d.type === "planned" ? '<span class="badge">Planned</span>' : '<span class="badge red">Unplanned</span>'}</div>
+      <div class="detail-val">${isPlanned ? '<span class="badge">Planned</span>' : '<span class="badge red">Unplanned</span>'}</div>
     </div>
     <div class="detail-box full">
       <div class="detail-lbl">Deskripsi Pekerjaan</div>
@@ -2015,7 +2039,7 @@ function extractDriveId(url) {
 }
 
 function formatImgUrl(url) {
-  if (!url || url === "-" || url === "[Error Simpan Drive]" || url.indexOf("[Error") === 0) return PLACEHOLDER_SVG;
+  if (!hasValidImage(url)) return PLACEHOLDER_SVG;
   if (typeof url === "string" && url.startsWith("data:image")) return url;
 
   const fileId = extractDriveId(url);
@@ -2049,7 +2073,7 @@ function editData(id) {
   el("part").value = d.part || "";
   el("pic").value = d.pic || "";
   el("spv").value = d.spv || "";
-  el("type").value = d.type || "planned";
+  el("type").value = normalizeType(d.type);
 
   const st = cleanTimeString(d.start).split(":");
   const en = cleanTimeString(d.end).split(":");
@@ -2064,18 +2088,18 @@ function editData(id) {
   el("benefit").value = d.benefit || "";
   el("preventive").value = d.preventive || "";
 
-  pasteBeforeData = d.before || "";
-  pasteAfterData = d.after || "";
+  pasteBeforeData = hasValidImage(d.before) ? d.before : "";
+  pasteAfterData = hasValidImage(d.after) ? d.after : "";
 
-  if (d.before && d.before !== "-") {
-    const bUrl = formatImgUrl(d.before);
+  if (pasteBeforeData) {
+    const bUrl = formatImgUrl(pasteBeforeData);
     el("pasteBefore").innerHTML = `<div class="thumb-wrapper"><img src="${escapeAttr(bUrl)}" class="thumb" alt="Before" onclick="event.stopPropagation(); zoomImg(this.src)" onerror="this.onerror=null;this.src='${PLACEHOLDER_SVG}';"><button type="button" class="btn-remove-img" onclick="event.stopPropagation(); removeImage('before')" title="Hapus Gambar">✕</button></div>`;
   } else {
     el("pasteBefore").innerHTML = "Klik disini lalu Ctrl+V gambar BEFORE";
   }
 
-  if (d.after && d.after !== "-") {
-    const aUrl = formatImgUrl(d.after);
+  if (pasteAfterData) {
+    const aUrl = formatImgUrl(pasteAfterData);
     el("pasteAfter").innerHTML = `<div class="thumb-wrapper"><img src="${escapeAttr(aUrl)}" class="thumb" alt="After" onclick="event.stopPropagation(); zoomImg(this.src)" onerror="this.onerror=null;this.src='${PLACEHOLDER_SVG}';"><button type="button" class="btn-remove-img" onclick="event.stopPropagation(); removeImage('after')" title="Hapus Gambar">✕</button></div>`;
   } else {
     el("pasteAfter").innerHTML = "Klik disini lalu Ctrl+V gambar AFTER";
@@ -2091,8 +2115,8 @@ function exportExcel() {
     return;
   }
   const excelData = filteredCache.map((x, idx) => {
-    const beforeVal = x.before ? (x.before.startsWith("http") ? x.before : "Ada Gambar (Base64)") : "-";
-    const afterVal = x.after ? (x.after.startsWith("http") ? x.after : "Ada Gambar (Base64)") : "-";
+    const beforeVal = hasValidImage(x.before) ? (String(x.before).startsWith("http") ? x.before : "Ada Gambar (Base64)") : "-";
+    const afterVal = hasValidImage(x.after) ? (String(x.after).startsWith("http") ? x.after : "Ada Gambar (Base64)") : "-";
     return {
       "No": idx + 1,
       "No WO": x.woNo,
@@ -2102,7 +2126,7 @@ function exportExcel() {
       "Part": x.part,
       "PIC": x.pic,
       "SPV": x.spv,
-      "Type": x.type,
+      "Type": normalizeType(x.type),
       "Jam Mulai": cleanTimeString(x.start),
       "Jam Selesai": cleanTimeString(x.end),
       "Durasi (menit)": x.durasi,
@@ -2127,7 +2151,7 @@ function cleanFileName(str) {
 
 /* FUNGSI KONVERSI GAMBAR KE BASE64 HANDAL (BYPASS CORS GOOGLE DRIVE VIA PROXY) */
 async function getBase64FromSrc(src) {
-  if (!src || src === "-" || src === PLACEHOLDER_SVG) return null;
+  if (!hasValidImage(src)) return null;
 
   if (typeof src === "string" && src.startsWith("data:image")) {
     return src;
@@ -2222,6 +2246,7 @@ async function exportPDF() {
 
   try {
     const reportId = "WO-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
+    const pageHeight = doc.internal.pageSize.getHeight();
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i];
@@ -2234,25 +2259,25 @@ async function exportPDF() {
       doc.autoTable({
         startY: 25,
         head: [["Tanggal", "Mesin", "Line", "Part", "PIC", "SPV", "Type", "Start", "End", "Durasi", "Pekerjaan", "Penyebab", "Manfaat", "Preventive"]],
-        body: [[d.woDate||"-", d.machine||"-", d.line||"-", d.part||"-", d.pic||"-", d.spv||"-", d.type||"-", cleanTimeString(d.start), cleanTimeString(d.end), (d.durasi||"0")+"m", d.work||"-", d.cause||"-", d.benefit||"-", d.preventive||"-"]],
+        body: [[d.woDate||"-", d.machine||"-", d.line||"-", d.part||"-", d.pic||"-", d.spv||"-", normalizeType(d.type), cleanTimeString(d.start), cleanTimeString(d.end), (d.durasi||"0")+"m", d.work||"-", d.cause||"-", d.benefit||"-", d.preventive||"-"]],
         styles: { fontSize: 7, overflow: "linebreak", cellWidth: "wrap", valign: "top", lineWidth: 0.2 },
         headStyles: { fillColor: [36, 52, 71], textColor: 255, fontStyle: "bold" },
         columnStyles: { 10: { cellWidth: 35 }, 11: { cellWidth: 30 }, 12: { cellWidth: 30 }, 13: { cellWidth: 30 } }
       });
 
       const y = doc.lastAutoTable.finalY + 8;
+      const boxW = 120;
+      const boxH = Math.max(35, Math.min(80, pageHeight - y - 14));
 
       async function drawImage(src, label, xBase) {
         doc.setFontSize(9); doc.setFont(undefined, "bold");
         doc.text(label, xBase, y);
 
-        const boxW = 120, boxH = 80;
-
-        if (!src || src === "-" || src === PLACEHOLDER_SVG) {
+        if (!hasValidImage(src)) {
           doc.setDrawColor(200, 200, 200);
           doc.rect(xBase, y + 3, boxW, boxH);
           doc.setFontSize(8); doc.setFont(undefined, "italic");
-          doc.text("Perangkat / Foto Tidak Tersedia", xBase + 25, y + 42);
+          doc.text("Perangkat / Foto Tidak Tersedia", xBase + 25, y + 3 + boxH / 2);
           return;
         }
 
@@ -2262,8 +2287,8 @@ async function exportPDF() {
           doc.setDrawColor(220, 38, 38);
           doc.rect(xBase, y + 3, boxW, boxH);
           doc.setFontSize(8); doc.setFont(undefined, "normal"); doc.setTextColor(220, 38, 38);
-          doc.text("[Foto Tersedia di Google Drive]", xBase + 25, y + 38);
-          doc.text("(Akses CORS Gambar Diblokir Browser)", xBase + 22, y + 44);
+          doc.text("[Foto Tersedia di Google Drive]", xBase + 25, y + 3 + boxH / 2 - 3);
+          doc.text("(Akses CORS Gambar Diblokir Browser)", xBase + 22, y + 3 + boxH / 2 + 3);
           doc.setTextColor(0, 0, 0);
           return;
         }
@@ -2284,7 +2309,7 @@ async function exportPDF() {
           doc.setDrawColor(200, 200, 200);
           doc.rect(xBase, y + 3, boxW, boxH);
           doc.setFontSize(8); doc.setFont(undefined, "italic");
-          doc.text("Gagal Merender Gambar", xBase + 30, y + 42);
+          doc.text("Gagal Merender Gambar", xBase + 30, y + 3 + boxH / 2);
         }
       }
 
