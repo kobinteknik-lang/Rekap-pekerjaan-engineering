@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Daily Report Engineering - Modern Maintenance System">
   <title>DAILY REPORT ENGINEERING - PT Kobin Keramik Industri</title>
+  <link rel="icon" href="data:,">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1635,6 +1636,7 @@ async function saveData() {
       setSyncStatus("syncing", "UPLOADING...");
       await fetch(GOOGLE_WEB_APP_URL, {
         method: "POST",
+        mode: "no-cors",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(rec)
       });
@@ -2001,6 +2003,7 @@ el("confirmDeleteBtn").addEventListener("click", async () => {
     try {
       await fetch(GOOGLE_WEB_APP_URL, {
         method: "POST",
+        mode: "no-cors",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ action: "delete", id: targetId, woNo: woName })
       });
